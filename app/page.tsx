@@ -6,7 +6,7 @@ import type { Session } from "@supabase/supabase-js";
 import { initialData } from "@/lib/initial-data";
 import type { AccessVisit, AppData, Condo, DailyVisit, DueItem, DueRecurrence, MaintenanceStatus, Section, StockCategory, StockItem, StockMovementType } from "@/lib/types";
 import { loadDuePdfUrl, loadPhotoUrls, saveDuePdf, savePhotos } from "@/lib/photo-storage";
-import { loadCloudData, queueCloudSync } from "@/lib/cloud-data";
+import { loadCloudData, queueCloudSync, saveDailyVisit } from "@/lib/cloud-data";
 import { getSupabaseClient, supabaseConfigured } from "@/lib/supabase";
 
 const storageKey = "gestao-condominial-v1";
@@ -48,7 +48,7 @@ function readStoredData(key = storageKey): { data: AppData; notice: string } {
 }
 
 function AuthScreen({ onDemo, notice }: { onDemo: () => void; notice: string }) {
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "recover">("login");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const allowDemo = process.env.NODE_ENV === "development";
@@ -68,7 +68,13 @@ function AuthScreen({ onDemo, notice }: { onDemo: () => void; notice: string }) 
     setBusy(true);
     setMessage("");
     try {
-      if (mode === "signup") {
+      if (mode === "recover") {
+        const { error } = await client.auth.resetPasswordForEmail(email, {
+          redirectTo: window.location.origin,
+        });
+        if (error) throw error;
+        setMessage("Se houver uma conta com este e-mail, enviaremos um link para redefinir a senha.");
+      } else if (mode === "signup") {
         const { data, error } = await client.auth.signUp({
           email,
           password,
@@ -81,7 +87,12 @@ function AuthScreen({ onDemo, notice }: { onDemo: () => void; notice: string }) 
         if (error) throw error;
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Não foi possível autenticar. Tente novamente.");
+      const errorCode = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+        ? error.code
+        : "";
+      setMessage(errorCode === "invalid_credentials" || (error instanceof Error && error.message === "Invalid login credentials")
+        ? "E-mail ou senha incorretos. Confira o e-mail usado no cadastro ou selecione “Esqueceu sua senha?” para redefinir a senha."
+        : error instanceof Error ? error.message : "Não foi possível autenticar. Tente novamente.");
     } finally {
       setBusy(false);
     }
@@ -89,22 +100,166 @@ function AuthScreen({ onDemo, notice }: { onDemo: () => void; notice: string }) 
 
   return <main className="auth-page"><section className="auth-card">
     <div className="auth-brand"><div className="brand-mark"><Icon name="building" size={21} /></div><div><strong>mf</strong><span>GESTÃO CONDOMINIAL</span></div></div>
-    <div className="panel-kicker">ESPAÇO DO SÍNDICO</div><h1>{mode === "login" ? "Acesse sua conta" : "Crie sua conta"}</h1>
-    <p className="auth-description">{mode === "login" ? "Entre para acompanhar seus condomínios e a rotina da equipe." : "Cadastre uma conta individual para administrar seus condomínios."}</p>
+    <div className="panel-kicker">ESPAÇO DO SÍNDICO</div><h1>{mode === "login" ? "Acesse sua conta" : mode === "signup" ? "Crie sua conta" : "Recupere sua senha"}</h1>
+    <p className="auth-description">{mode === "login" ? "Entre para acompanhar seus condomínios e a rotina da equipe." : mode === "signup" ? "Cadastre uma conta individual para administrar seus condomínios." : "Informe seu e-mail e enviaremos um link seguro para criar uma nova senha."}</p>
     <form className="auth-form" onSubmit={submit}>
       {mode === "signup" && <label>Nome completo<input name="name" autoComplete="name" required maxLength={120} placeholder="Seu nome" /></label>}
       <label>E-mail<input name="email" type="email" autoComplete="email" required placeholder="voce@exemplo.com" /></label>
-      <label>Senha<input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} required placeholder="Mínimo de 8 caracteres" /></label>
+      {mode !== "recover" && <label>Senha<input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} required placeholder="Mínimo de 8 caracteres" /></label>}
       {(message || notice) && <p className="auth-message" role="status">{message || notice}</p>}
-      <button className="button button-primary auth-submit" type="submit" disabled={!supabaseConfigured || busy}>{busy ? "Aguarde..." : mode === "login" ? "Entrar" : "Criar conta"}</button>
+      <button className="button button-primary auth-submit" type="submit" disabled={!supabaseConfigured || busy}>{busy ? "Aguarde..." : mode === "login" ? "Entrar" : mode === "signup" ? "Criar conta" : "Enviar link de recuperação"}</button>
     </form>
     {supabaseConfigured
       ? <>
-        <button className="auth-mode" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setMessage(""); }}>{mode === "login" ? "Ainda não tem conta? Criar conta" : "Já tem conta? Entrar"}</button>
-        {allowDemo && <div className="auth-setup"><strong>Prévia local</strong><span>Use dados de demonstração salvos somente neste dispositivo, sem conectar sua conta.</span><button className="button button-quiet" onClick={onDemo}>Continuar na demonstração local</button></div>}
+        {mode === "login" && <button className="auth-mode" onClick={() => { setMode("recover"); setMessage(""); }}>Esqueceu sua senha?</button>}
+        <button className="auth-mode" onClick={() => { setMode(mode === "signup" ? "login" : "signup"); setMessage(""); }}>{mode === "signup" ? "Já tem conta? Entrar" : mode === "recover" ? "Voltar para entrar" : "Ainda não tem conta? Criar conta"}</button>
+        {allowDemo && mode !== "recover" && <div className="auth-setup"><strong>Prévia local</strong><span>Use dados de demonstração salvos somente neste dispositivo, sem conectar sua conta.</span><button className="button button-quiet" onClick={onDemo}>Continuar na demonstração local</button></div>}
       </>
       : <div className="auth-setup"><strong>Login ainda não configurado</strong><span>Adicione as credenciais do Supabase no arquivo .env.local para criar contas individuais. A demonstração atual continua disponível neste dispositivo.</span><button className="button button-quiet" onClick={onDemo}>Continuar na demonstração local</button></div>}
   </section></main>;
+}
+
+function PasswordRecoveryScreen({ onComplete }: { onComplete: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const password = String(form.get("password") ?? "");
+    const confirmation = String(form.get("passwordConfirmation") ?? "");
+    if (password.length < 8) {
+      setMessage("A nova senha precisa ter pelo menos 8 caracteres.");
+      return;
+    }
+    if (password !== confirmation) {
+      setMessage("As senhas não coincidem.");
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (!client) {
+      setMessage("Não foi possível conectar ao serviço de autenticação.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+    try {
+      const { error } = await client.auth.updateUser({ password });
+      if (error) throw error;
+      onComplete();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Não foi possível atualizar a senha. Solicite um novo link.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <main className="auth-page"><section className="auth-card">
+    <div className="auth-brand"><div className="brand-mark"><Icon name="building" size={21} /></div><div><strong>mf</strong><span>GESTÃO CONDOMINIAL</span></div></div>
+    <div className="panel-kicker">RECUPERAÇÃO DE ACESSO</div><h1>Crie uma nova senha</h1>
+    <p className="auth-description">Escolha uma senha com pelo menos 8 caracteres para voltar a acessar sua conta.</p>
+    <form className="auth-form" onSubmit={submit}>
+      <label>Nova senha<input name="password" type="password" autoComplete="new-password" minLength={8} required autoFocus placeholder="Mínimo de 8 caracteres" /></label>
+      <label>Confirme a nova senha<input name="passwordConfirmation" type="password" autoComplete="new-password" minLength={8} required placeholder="Digite a senha novamente" /></label>
+      {message && <p className="auth-message" role="status">{message}</p>}
+      <button className="button button-primary auth-submit" type="submit" disabled={busy}>{busy ? "Salvando..." : "Salvar nova senha"}</button>
+    </form>
+  </section></main>;
+}
+
+function CondoAccessDialog({ mode, condoId, condoName, onClose, onJoined }: {
+  mode: "invite" | "join";
+  condoId: string;
+  condoName: string;
+  onClose: () => void;
+  onJoined: (condoId: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [invite, setInvite] = useState<{ code: string; expiresAt: string } | null>(null);
+  const client = getSupabaseClient();
+
+  const generateInvite = async () => {
+    if (!client) {
+      setMessage("O acesso por código exige uma conta conectada ao Supabase.");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await client.rpc("create_condo_invite", { target_condo: condoId });
+      if (error) throw error;
+      if (!data || typeof data !== "object" || !("code" in data) || !("expires_at" in data)
+        || typeof data.code !== "string" || typeof data.expires_at !== "string") {
+        throw new Error("O servidor retornou um código de acesso inválido.");
+      }
+      setInvite({ code: data.code, expiresAt: data.expires_at });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "";
+      setMessage(detail.includes("Only a condominium manager")
+        ? "Somente o síndico responsável pode gerar um código para este condomínio."
+        : detail || "Não foi possível gerar o código de acesso.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyInvite = async () => {
+    if (!invite) return;
+    try {
+      await navigator.clipboard.writeText(invite.code);
+      setMessage("Código copiado. Envie-o somente para quem deve acessar o condomínio.");
+    } catch {
+      setMessage("Não foi possível copiar automaticamente. Selecione e copie o código.");
+    }
+  };
+
+  const joinWithInvite = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!client) {
+      setMessage("Entre em uma conta para usar um código de acesso.");
+      return;
+    }
+    const form = new FormData(event.currentTarget);
+    const code = String(form.get("inviteCode") ?? "").trim();
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await client.rpc("join_condo_with_invite", { invite_code: code });
+      if (error) throw error;
+      if (typeof data !== "string") throw new Error("O servidor não confirmou a entrada no condomínio.");
+      onJoined(data);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "";
+      setMessage(detail.includes("Invalid, expired, or already used")
+        ? "Código inválido, expirado ou já utilizado."
+        : detail || "Não foi possível entrar no condomínio.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section className="modal access-modal" role="dialog" aria-modal="true" aria-labelledby="access-modal-title">
+      <div className="modal-heading"><div><span className="panel-kicker">ACESSO AO CONDOMÍNIO</span><h2 id="access-modal-title">{mode === "invite" ? "Compartilhar acesso" : "Entrar com código"}</h2><p>{mode === "invite" ? condoName : "Informe o código recebido do síndico responsável."}</p></div><button className="icon-button" onClick={onClose} aria-label="Fechar" disabled={busy}><Icon name="close" /></button></div>
+      {mode === "invite"
+        ? <div className="modal-form">
+          <p className="access-description">Gere um código de uso único, válido por 7 dias. A pessoa convidada precisa criar uma conta ou entrar antes de usar o código.</p>
+          {invite
+            ? <div className="invite-code-panel"><span>CÓDIGO DE ACESSO</span><strong>{invite.code}</strong><small>Válido até {new Date(invite.expiresAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</small><button className="button button-quiet" onClick={() => void copyInvite()}><Icon name="check" size={15} />Copiar código</button></div>
+            : <button className="button button-primary access-submit" onClick={() => void generateInvite()} disabled={busy}>{busy ? "Gerando..." : "Gerar código de uso único"}</button>}
+          {message && <p className="auth-message" role="status">{message}</p>}
+        </div>
+        : <form className="modal-form" onSubmit={joinWithInvite}>
+          <p className="access-description">O código permite entrar neste condomínio com uma conta individual. Cada código pode ser usado uma vez e expira após 7 dias.</p>
+          <label>Código de acesso<input name="inviteCode" required autoFocus autoComplete="one-time-code" maxLength={24} placeholder="Ex.: A1B2-C3D4-E5F6-7890-AB12" onChange={(event) => { event.currentTarget.value = event.currentTarget.value.toLocaleUpperCase("en-US").replace(/[^A-F0-9-]/g, ""); }} /></label>
+          {message && <p className="auth-message" role="status">{message}</p>}
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>Cancelar</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Verificando..." : "Entrar no condomínio"}</button></div>
+        </form>}
+    </section>
+  </div>;
 }
 
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
@@ -191,6 +346,7 @@ export default function Home() {
   const hydrated = useSyncExternalStore(subscribeToHydration, getHydrationSnapshot, getServerHydrationSnapshot);
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(!supabaseConfigured);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [loadedDataKey, setLoadedDataKey] = useState(supabaseConfigured ? "" : storageKey);
   const [cloudReadyUserId, setCloudReadyUserId] = useState(supabaseConfigured ? "" : "local");
@@ -206,6 +362,7 @@ export default function Home() {
   const [agendaDate, setAgendaDate] = useState(todayISO());
   const [section, setSection] = useState<Section>("inicio");
   const [dialog, setDialog] = useState<"visit" | "maintenance" | "movement" | "item" | "condo" | "due" | null>(null);
+  const [accessDialog, setAccessDialog] = useState<"invite" | "join" | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [query, setQuery] = useState("");
   const [toast, setToast] = useState(stored.notice);
@@ -214,8 +371,9 @@ export default function Home() {
     const client = getSupabaseClient();
     if (!client) return;
     let active = true;
-    const { data: { subscription } } = client.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: { subscription } } = client.auth.onAuthStateChange((event, nextSession) => {
       if (active) {
+        if (event === "PASSWORD_RECOVERY") setPasswordRecovery(true);
         setSession(nextSession);
         setLoadedDataKey("");
         setCloudReadyUserId("");
@@ -234,7 +392,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!authReady || (supabaseConfigured && !hasSession && !demoMode)) return;
+    if (!authReady || passwordRecovery || (supabaseConfigured && !hasSession && !demoMode)) return;
     let active = true;
     const client = sessionId ? getSupabaseClient() : null;
     const userName = String(session?.user.user_metadata.full_name ?? session?.user.email?.split("@")[0] ?? "Síndico");
@@ -257,7 +415,7 @@ export default function Home() {
       setCloudError(error instanceof Error ? error.message : "Não foi possível carregar os dados deste condomínio.");
     });
     return () => { active = false; };
-  }, [activeStorageKey, authReady, cloudReloadKey, demoMode, hasSession, session, sessionId]);
+  }, [activeStorageKey, authReady, cloudReloadKey, demoMode, hasSession, passwordRecovery, session, sessionId]);
 
   useEffect(() => {
     if (!hydrated || !dataReady || loadedDataKey !== activeStorageKey || (supabaseConfigured && !hasSession && !demoMode)) return;
@@ -327,6 +485,16 @@ export default function Home() {
     const { error } = await client.auth.signOut();
     if (error) setToast(error.message);
   };
+  const handleCondoJoined = (joinedCondoId: string) => {
+    setAccessDialog(null);
+    setCondoId(joinedCondoId);
+    setSection("inicio");
+    setLoadedDataKey("");
+    setCloudReadyUserId("");
+    setCloudError("");
+    setCloudReloadKey((value) => value + 1);
+    setToast("Acesso ao condomínio confirmado.");
+  };
   const createVisit = async (form: HTMLFormElement) => {
     const values = new FormData(form);
     const visitedDate = String(values.get("visitedDate"));
@@ -353,9 +521,38 @@ export default function Home() {
       return;
     }
     const next: DailyVisit = { id, condoId, visitedAt: visitedAt.toISOString(), responsible, activities, checkedAreas, attentionAreas, notes, photos, registeredBy: accountName, createdById: sessionId, recordedAt: new Date().toISOString() };
+    if (sessionId) {
+      const client = getSupabaseClient();
+      if (!client) {
+        setToast("Não foi possível conectar ao site para salvar a visita.");
+        return;
+      }
+      try {
+        await saveDailyVisit(client, next, sessionId);
+      } catch (error) {
+        const cloudPhotoPrefix = `${sessionId}:cloud:`;
+        const uploadedPaths = photos
+          .filter((photo) => photo.startsWith(cloudPhotoPrefix))
+          .map((photo) => photo.slice(cloudPhotoPrefix.length));
+        let cleanupError: string | null = null;
+        if (uploadedPaths.length) {
+          try {
+            const { error: removeError } = await client.storage.from("condo-record-photos").remove(uploadedPaths);
+            cleanupError = removeError?.message ?? null;
+          } catch (removeError) {
+            cleanupError = removeError instanceof Error ? removeError.message : "Erro desconhecido.";
+          }
+        }
+        const cause = error instanceof Error ? error.message : "Erro desconhecido.";
+        setToast(cleanupError
+          ? `A visita não foi salva no site: ${cause} As fotos incompletas não puderam ser removidas: ${cleanupError}`
+          : `A visita não foi salva no site: ${cause}`);
+        return;
+      }
+    }
     updateData((current) => ({ ...current, dailyVisits: [next, ...current.dailyVisits] }));
     setDialog(null);
-    setToast("Visita diária registrada.");
+    setToast(sessionId ? "Visita diária registrada e salva no site." : "Visita diária registrada nesta demonstração local.");
   };
   const createMaintenance = async (form: HTMLFormElement) => {
     const values = new FormData(form);
@@ -586,11 +783,17 @@ export default function Home() {
     setDialog("maintenance");
   };
 
-  if (!hydrated || !authReady || (session && !dataReady)) {
+  if (!hydrated || !authReady || (session && !dataReady && !passwordRecovery)) {
     if (session && cloudError && cloudReadyUserId !== sessionId) {
       return <main className="auth-page"><section className="auth-card"><div className="panel-kicker">DADOS DO CONDOMÍNIO</div><h1>Não foi possível conectar</h1><p className="auth-description">{cloudError}</p><div className="auth-actions"><button className="button button-primary" onClick={() => { setCloudError(""); setCloudReloadKey((value) => value + 1); }}>Tentar novamente</button><button className="button button-quiet" onClick={signOut}>Sair da conta</button></div></section></main>;
     }
     return <main className="app-shell" aria-busy="true"><div className="loading-screen">Carregando gestão condominial...</div></main>;
+  }
+  if (passwordRecovery) {
+    return <PasswordRecoveryScreen onComplete={() => {
+      setPasswordRecovery(false);
+      setToast("Senha alterada. Você já pode usar sua nova senha.");
+    }} />;
   }
   if (!session && !demoMode) {
     return <AuthScreen notice={authNotice} onDemo={() => setDemoMode(true)} />;
@@ -607,6 +810,10 @@ export default function Home() {
           <span className="select-chevron"><Icon name="chevron" size={15} /></span>
         </div>
         <button className="condo-add" onClick={() => setDialog("condo")}><Icon name="plus" size={14} /> Adicionar condomínio</button>
+        {session && <div className="condo-access-actions">
+          {hasCondo && <button className="condo-add" onClick={() => setAccessDialog("invite")}><Icon name="arrow" size={14} /> Compartilhar acesso</button>}
+          <button className="condo-add" onClick={() => setAccessDialog("join")}><Icon name="plus" size={14} /> Entrar com código</button>
+        </div>}
         <nav className="navigation" aria-label="Navegação principal">
           <span className="nav-caption">MENU PRINCIPAL</span>
           {navItems.map((item) => <button key={item.id} className={`nav-link ${section === item.id ? "nav-link-active" : ""}`} onClick={() => goTo(item.id)}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.id === "manutencoes" && openTasks.length > 0 && <span className="nav-count">{openTasks.length}</span>}</button>)}
@@ -638,6 +845,7 @@ export default function Home() {
         </div>
       </section>
       {dialog && <Modal type={dialog} items={stock} defaultScheduleDate={section === "agenda" ? agendaDate : todayISO()} defaultResponsible={accountName} onClose={() => setDialog(null)} onVisit={createVisit} onMaintenance={createMaintenance} onMovement={moveStock} onStockItem={createStockItem} onCondo={createCondo} onDueItem={createDueItem} />}
+      {accessDialog && session && <CondoAccessDialog mode={accessDialog} condoId={condoId} condoName={condo?.name ?? "Condomínio"} onClose={() => setAccessDialog(null)} onJoined={handleCondoJoined} />}
       {toast && <div className="toast" role="status"><span className="toast-check"><Icon name="check" size={15} /></span>{toast}</div>}
     </main>
   );
@@ -697,6 +905,7 @@ function PhotoGallery({ photos, scope, compact = false }: { photos: string[]; sc
       else objectUrls.forEach((url) => URL.revokeObjectURL(url));
     }).catch((error: unknown) => {
       if (active) {
+        setImages([]);
         setLoadedPhotoKey(photoKey);
         window.dispatchEvent(new CustomEvent("morada-notice", { detail: error instanceof Error ? error.message : "Não foi possível carregar as fotos." }));
       }
@@ -709,7 +918,7 @@ function PhotoGallery({ photos, scope, compact = false }: { photos: string[]; sc
 
   if (!photoKey) return <span className="photo-empty">Sem fotos</span>;
   if (loadedPhotoKey !== photoKey) return <span className="photo-empty">Carregando fotos...</span>;
-  if (!images.length) return <span className="photo-empty">Fotos não encontradas neste dispositivo</span>;
+  if (!images.length) return <span className="photo-empty">Não foi possível carregar as fotos.</span>;
   return <div className={`photo-gallery ${compact ? "photo-gallery-compact" : ""}`}>{images.map((image, index) => <a className="photo-thumb" href={image.url} target="_blank" rel="noreferrer" key={image.id} aria-label={`Abrir foto ${index + 1}: ${image.name}`}><Image src={image.url} alt={`Registro fotográfico ${index + 1}`} width={compact ? 54 : 116} height={compact ? 42 : 82} unoptimized /></a>)}</div>;
 }
 

@@ -41,6 +41,9 @@ function openDatabase() {
 export async function savePhotos(files: File[], scope: string, condoId: string, recordId: string) {
   if (!files.length) return [];
   const client = getSupabaseClient();
+  if (scope !== "demo" && !client) {
+    throw new Error("Não foi possível conectar ao armazenamento do site. Entre novamente e tente salvar a visita.");
+  }
   if (client && scope !== "demo") {
     const uploadedPaths: string[] = [];
     try {
@@ -156,6 +159,9 @@ export async function loadPhotoUrls(ids: string[]) {
     return marker === -1 ? [] : [{ id, path: id.slice(marker + ":cloud:".length) }];
   });
   const localIds = ids.filter((id) => !id.includes(":cloud:"));
+  if (cloudPhotos.length && !client) {
+    throw new Error("Entre na sua conta para acessar as fotos salvas no site.");
+  }
   const cloudResults = cloudPhotos.length && client
     ? await client.storage.from("condo-record-photos").createSignedUrls(cloudPhotos.map((photo) => photo.path), 3600)
     : null;

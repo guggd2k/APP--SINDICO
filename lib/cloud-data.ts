@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AppData, DueRecurrence, DueStatus, MaintenanceStatus, StockCategory, StockMovementType } from "./types";
+import type { AppData, DailyVisit, DueRecurrence, DueStatus, MaintenanceStatus, StockCategory, StockMovementType } from "./types";
 
 type CondoRow = { id: string; name: string; address: string };
 type VisitRow = {
@@ -50,6 +50,20 @@ const dueStatusToDb: Record<DueStatus, DueItemRow["status"]> = { Pendente: "pend
 
 function throwOnError(error: { message: string } | null) {
   if (error) throw new Error(error.message);
+}
+
+function visitToRow(visit: DailyVisit, userId: string) {
+  return {
+    id: visit.id, condo_id: visit.condoId, visited_at: visit.visitedAt, responsible: visit.responsible,
+    activities: visit.activities, checked_areas: visit.checkedAreas, attention_areas: visit.attentionAreas,
+    notes: visit.notes, photo_paths: (visit.photos ?? []).filter((photo) => photo.startsWith(`${userId}:cloud:`)).map((photo) => photo.slice(`${userId}:cloud:`.length)),
+    created_by: visit.createdById ?? userId, ...(visit.recordedAt ? { created_at: visit.recordedAt } : {}),
+  };
+}
+
+export async function saveDailyVisit(client: SupabaseClient, visit: DailyVisit, userId: string) {
+  const { error } = await client.from("daily_visits").upsert(visitToRow(visit, userId), { onConflict: "id" });
+  throwOnError(error);
 }
 
 export async function loadCloudData(client: SupabaseClient, userId: string, userName: string): Promise<AppData> {
@@ -114,12 +128,7 @@ export async function loadCloudData(client: SupabaseClient, userId: string, user
 
 export async function syncCloudData(client: SupabaseClient, data: AppData, userId: string) {
   if (data.dailyVisits.length) {
-    const { error } = await client.from("daily_visits").upsert(data.dailyVisits.map((visit) => ({
-      id: visit.id, condo_id: visit.condoId, visited_at: visit.visitedAt, responsible: visit.responsible,
-      activities: visit.activities, checked_areas: visit.checkedAreas, attention_areas: visit.attentionAreas,
-      notes: visit.notes, photo_paths: (visit.photos ?? []).filter((photo) => photo.startsWith(`${userId}:cloud:`)).map((photo) => photo.slice(`${userId}:cloud:`.length)),
-      created_by: visit.createdById ?? userId, ...(visit.recordedAt ? { created_at: visit.recordedAt } : {}),
-    })), { onConflict: "id" });
+    const { error } = await client.from("daily_visits").upsert(data.dailyVisits.map((visit) => visitToRow(visit, userId)), { onConflict: "id" });
     throwOnError(error);
   }
 
